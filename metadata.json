@@ -1,0 +1,6 @@
+{
+  "name": "Atelier Stock & Ledger",
+  "description": "Store Inventory, Expiration Monitoring, and Financial Operations Management System.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
