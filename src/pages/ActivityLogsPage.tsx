@@ -23,6 +23,8 @@ interface LogsResponse {
   };
 }
 
+const ACTIVITY_LOGS_PAGE_SIZE = 10;
+
 export function ActivityLogsPage() {
   const { subscribeSync } = useAuth();
   const { showToast } = useToast();
@@ -35,7 +37,7 @@ export function ActivityLogsPage() {
   });
   const [pagination, setPagination] = useState({
     page: 1,
-    pageSize: 20,
+    pageSize: ACTIVITY_LOGS_PAGE_SIZE,
     totalCount: 0,
     totalPages: 1,
   });
@@ -61,7 +63,7 @@ export function ActivityLogsPage() {
       if (dateFrom) params.set('dateFrom', dateFrom);
       if (dateTo) params.set('dateTo', dateTo);
       params.set('page', String(page));
-      params.set('pageSize', '20');
+      params.set('pageSize', String(ACTIVITY_LOGS_PAGE_SIZE));
 
       const res = await apiRequest<LogsResponse>(
         `/api/activity-logs?${params.toString()}`
@@ -115,7 +117,7 @@ export function ActivityLogsPage() {
     <div className="space-y-5">
       <div className="flex items-center justify-between gap-3">
         <p className="text-xs text-[#8E8E8E]">
-          Append-only audit trail · Timestamps displayed in Philippine Standard Time (Asia/Manila)
+          Audit trail retained for 15 days · Timestamps shown in Philippine Standard Time (Asia/Manila)
         </p>
         <span className="text-xs font-mono tabular-nums text-[#8E8E8E]">
           {pagination.totalCount} total events
@@ -330,33 +332,45 @@ export function ActivityLogsPage() {
           </div>
 
           {/* Pagination Footer */}
-          <div className="px-5 py-3.5 border-t border-[#E8E8E8] bg-[#F8F9FC] flex items-center justify-between text-xs">
-            <span className="text-[#8E8E8E] tabular-nums">
-              Page <strong className="text-[#171717]">{pagination.page}</strong>{' '}
-              of <strong className="text-[#171717]">{pagination.totalPages}</strong>
-            </span>
-            <div className="flex items-center gap-2">
+          <div className="flex flex-col gap-3 border-t border-[#EEE9EC] bg-gradient-to-r from-white to-[#FCFAFB] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+            <p className="text-xs text-[#8E8E8E]">
+              Showing{' '}
+              <span className="font-semibold tabular-nums text-[#5F4A54]">
+                {pagination.totalCount === 0
+                  ? 0
+                  : (pagination.page - 1) * pagination.pageSize + 1}
+                {'–'}
+                {Math.min(pagination.page * pagination.pageSize, pagination.totalCount)}
+              </span>{' '}
+              of {pagination.totalCount} {pagination.totalCount === 1 ? 'event' : 'events'}
+              <span className="mx-1.5 text-[#D2C7CC]">·</span>
+              10 per page
+            </p>
+            <nav className="flex items-center gap-2 self-end sm:self-auto" aria-label="Activity log pages">
               <button
                 type="button"
                 disabled={pagination.page <= 1}
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="inline-flex items-center gap-1 px-3 py-1.5 bg-white border border-[#E8E8E8] rounded-md text-[#171717] hover:bg-[#F8F9FC] disabled:opacity-40 cursor-pointer"
+                aria-label="Previous activity log page"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E8E0E4] bg-white text-[#5F4A54] shadow-sm transition hover:border-[#C9B4BF] hover:bg-[#F8F3F5] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#E8E0E4] disabled:hover:bg-white"
               >
-                <ChevronLeft className="w-3.5 h-3.5" />
-                <span>Previous</span>
+                <ChevronLeft className="h-4 w-4" />
               </button>
+              <span className="min-w-16 rounded-lg bg-[#F7F2F4] px-3 py-2 text-center text-xs font-semibold tabular-nums text-[#3A1F2B]">
+                {pagination.page} / {pagination.totalPages}
+              </span>
               <button
                 type="button"
                 disabled={pagination.page >= pagination.totalPages}
                 onClick={() =>
                   setPage((p) => Math.min(pagination.totalPages, p + 1))
                 }
-                className="inline-flex items-center gap-1 px-3 py-1.5 bg-white border border-[#E8E8E8] rounded-md text-[#171717] hover:bg-[#F8F9FC] disabled:opacity-40 cursor-pointer"
+                aria-label="Next activity log page"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E8E0E4] bg-white text-[#5F4A54] shadow-sm transition hover:border-[#C9B4BF] hover:bg-[#F8F3F5] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#E8E0E4] disabled:hover:bg-white"
               >
-                <span>Next</span>
-                <ChevronRight className="w-3.5 h-3.5" />
+                <ChevronRight className="h-4 w-4" />
               </button>
-            </div>
+            </nav>
           </div>
         </div>
       )}

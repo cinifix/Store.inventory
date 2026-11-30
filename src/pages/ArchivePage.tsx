@@ -129,7 +129,7 @@ export function ArchivePage() {
       showToast(
         'Record permanently deleted',
         'info',
-        `"${deletingArchive.recordName}" was permanently removed. Audit logs remain preserved.`
+        `"${deletingArchive.recordName}" was permanently removed. Activity logs follow the 15-day retention policy.`
       );
       await loadArchives();
     } catch (err) {
@@ -145,7 +145,7 @@ export function ArchivePage() {
     <div className="space-y-5">
       <div className="flex items-center justify-between gap-3">
         <p className="text-xs text-[#8E8E8E]">
-          Superadmin Recovery Center · Archived records are excluded from active inventory and financial totals
+          Superadmin Recovery Center · Records are permanently removed after two months
         </p>
         <span className="text-xs font-mono tabular-nums text-[#8E8E8E]">
           {archives.length} archived item{archives.length === 1 ? '' : 's'}
@@ -249,7 +249,7 @@ export function ArchivePage() {
               : 'No archived records match your filters'}
           </h2>
           <p className="text-xs text-[#8E8E8E] mt-1">
-            Deleted products, financial records, and Admin accounts are preserved here for recovery or permanent removal.
+            Archived products, financial records, and Admin accounts can be restored for up to two months before automatic permanent deletion.
           </p>
         </div>
       ) : (
@@ -420,7 +420,7 @@ export function ArchivePage() {
         onClose={() => setDeletingArchive(null)}
         onConfirm={handlePermanentDelete}
         title="Permanently Delete Record"
-        description={`This action cannot be undone. "${deletingArchive?.recordName}" will be permanently purged from the database, while historical Activity Logs will remain preserved.`}
+        description={`This action cannot be undone. "${deletingArchive?.recordName}" will be permanently purged from the database. Activity Logs are retained for 15 days.`}
         confirmLabel="Permanently Delete"
         variant="danger"
       />

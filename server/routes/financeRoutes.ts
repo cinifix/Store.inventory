@@ -20,6 +20,16 @@ import { broadcastDataUpdate, db, recordActivityLog } from '../db';
 export const financeRouter = Router();
 financeRouter.use(requireAuth);
 
+class PosCheckoutError extends Error {
+  constructor(
+    public statusCode: number,
+    message: string
+  ) {
+    super(message);
+    this.name = 'PosCheckoutError';
+  }
+}
+
 interface DbSaleRow {
   id: string;
   transaction_date: string;
@@ -316,6 +326,162 @@ financeRouter.post('/sales', (req: AuthenticatedRequest, res) => {
 
   const created = db.prepare(`SELECT * FROM sales WHERE id = ?`).get(id) as DbSaleRow;
   res.status(201).json({ sale: mapSale(created) });
+});
+
+financeRouter.post('/pos/checkout', (req: AuthenticatedRequest, res) => {
+  const user = req.user!;
+  const ip = getClientIp(req);
+  const { items } = req.body ?? {};
+
+  if (!Array.isArray(items) || items.length === 0 || items.length > 100) {
+    res.status(400).json({ error: 'Add between 1 and 100 product lines to the cart.' });
+    return;
+  }
+
+  const requestedQuantities = new Map<string, number>();
+  for (const item of items) {
+    if (
+      !item ||
+      typeof item.productId !== 'string' ||
+      item.productId.trim().length === 0 ||
+      item.productId.length > 100 ||
+      !Number.isSafeInteger(item.quantity) ||
+      item.quantity <= 0 ||
+      item.quantity > 100000
+    ) {
+      res.status(400).json({ error: 'Each cart line needs a valid product and quantity.' });
+      return;
+    }
+
+    const productId = item.productId.trim();
+    requestedQuantities.set(
+      productId,
+      (requestedQuantities.get(productId) ?? 0) + item.quantity
+    );
+  }
+
+  const transactionDate = getManilaToday();
+  const now = Date.now();
+  const receiptCode = `POS-${transactionDate.replace(/-/g, '')}-${crypto
+    .randomBytes(3)
+    .toString('hex')
+    .toUpperCase()}`;
+
+  const checkout = db.transaction(() => {
+      const createdRows: DbSaleRow[] = [];
+      for (const [productId, quantity] of requestedQuantities) {
+        const product = db
+          .prepare(
+            `SELECT id, name, quantity, selling_price, expiration_date
+             FROM products WHERE id = ? AND is_archived = 0`
+          )
+          .get(productId) as
+          | {
+              id: string;
+              name: string;
+              quantity: number;
+              selling_price: number;
+              expiration_date: string;
+            }
+          | undefined;
+
+        if (!product) {
+          throw new PosCheckoutError(404, 'A selected product is no longer available.');
+        }
+
+        const expiration = computeExpirationState(
+          product.expiration_date,
+          product.quantity,
+          transactionDate
+        );
+        if (expiration.expirationStatus === 'EXPIRED') {
+          throw new PosCheckoutError(400, `${product.name} has expired and cannot be sold.`);
+        }
+        if (product.quantity <= 0) {
+          throw new PosCheckoutError(409, `${product.name} is out of stock.`);
+        }
+        if (quantity > product.quantity) {
+          throw new PosCheckoutError(
+            409,
+            `Only ${product.quantity} unit(s) of ${product.name} remain in stock.`
+          );
+        }
+        if (!Number.isFinite(product.selling_price) || product.selling_price <= 0) {
+          throw new PosCheckoutError(400, `${product.name} needs a selling price above zero.`);
+        }
+
+        const stockUpdate = db
+          .prepare(
+            `UPDATE products
+             SET quantity = quantity - ?, updated_at = ?, updated_by = ?, updated_by_name = ?
+             WHERE id = ? AND is_archived = 0 AND quantity >= ?`
+          )
+          .run(quantity, now, user.id, user.fullName, product.id, quantity);
+
+        if (stockUpdate.changes !== 1) {
+          throw new PosCheckoutError(409, `Stock for ${product.name} changed. Refresh and try again.`);
+        }
+
+        const saleId = crypto.randomUUID();
+        const amount = Math.round(product.selling_price * quantity * 100) / 100;
+        db.prepare(
+          `INSERT INTO sales (
+            id, transaction_date, amount, description, notes,
+            product_id, product_name_snapshot, quantity_sold,
+            is_archived, created_at, updated_at, created_by, created_by_name, updated_by, updated_by_name
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          saleId,
+          transactionDate,
+          amount,
+          `POS sale - ${product.name}`,
+          receiptCode,
+          product.id,
+          product.name,
+          quantity,
+          now,
+          now,
+          user.id,
+          user.fullName,
+          user.id,
+          user.fullName
+        );
+        createdRows.push(db.prepare(`SELECT * FROM sales WHERE id = ?`).get(saleId) as DbSaleRow);
+      }
+      return createdRows;
+    });
+
+  let createdRows: DbSaleRow[];
+  try {
+    createdRows = checkout();
+  } catch (err) {
+    if (err instanceof PosCheckoutError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Checkout failed. No sale was recorded.' });
+    return;
+  }
+
+  const total = createdRows.reduce((sum, row) => sum + row.amount, 0);
+  recordActivityLog({
+    userId: user.id,
+    usernameSnapshot: user.username,
+    roleSnapshot: user.role,
+    action: 'POS_CHECKOUT',
+    module: 'Point of Sale',
+    description: `Completed receipt ${receiptCode} with ${createdRows.length} product line(s), total PHP ${total.toFixed(2)}.`,
+    targetRecordId: createdRows[0]?.id ?? null,
+    ipAddress: ip,
+    status: 'SUCCESS',
+  });
+
+  broadcastDataUpdate(['finance', 'dashboard', 'products', 'logs']);
+  res.status(201).json({
+    receiptCode,
+    total,
+    sales: createdRows.map(mapSale),
+  });
 });
 
 financeRouter.put('/sales/:id', (req: AuthenticatedRequest, res) => {

@@ -15,6 +15,7 @@ import { ArchivePage } from './pages/ArchivePage';
 import { DashboardPage } from './pages/DashboardPage';
 import { FinancePage } from './pages/FinancePage';
 import { ProductsPage } from './pages/ProductsPage';
+import { PosPage } from './pages/PosPage';
 import { UsersPage } from './pages/UsersPage';
 
 const SUPERADMIN_ROUTES: NavRoute[] = ['users', 'activity-logs', 'archive'];
@@ -93,6 +94,7 @@ function WorkspaceApp() {
           onAlertsSync={setExpirationAlerts}
         />
       )}
+      {effectiveRoute === 'pos' && <PosPage />}
       {effectiveRoute === 'finance' && <FinancePage />}
       {effectiveRoute === 'products' && (
         <ProductsPage onProductsChanged={fetchExpirationAlerts} />

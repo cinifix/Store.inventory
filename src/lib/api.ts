@@ -15,10 +15,12 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  lockedUntil?: number;
+  constructor(message: string, status: number, lockedUntil?: number) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.lockedUntil = lockedUntil;
   }
 }
 
@@ -62,7 +64,11 @@ export async function apiRequest<T>(
       typeof data.error === 'string'
         ? data.error
         : `Request failed with status ${response.status}`;
-    throw new ApiError(errMsg, response.status);
+    throw new ApiError(
+      errMsg,
+      response.status,
+      typeof data.lockedUntil === 'number' ? data.lockedUntil : undefined
+    );
   }
 
   return data as T;

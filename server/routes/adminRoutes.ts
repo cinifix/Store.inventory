@@ -19,7 +19,12 @@ import {
 import { broadcastDataUpdate, db, recordActivityLog } from '../db';
 
 export const adminRouter = Router();
-adminRouter.use(requireAuth, requireSuperadmin);
+// Restrict only this router's own Superadmin endpoints. This router is mounted
+// at /api, so a blanket guard would incorrectly reject unmatched routes such as
+// POST /api/finance/pos/checkout.
+adminRouter.use('/users', requireAuth, requireSuperadmin);
+adminRouter.use('/activity-logs', requireAuth, requireSuperadmin);
+adminRouter.use('/archives', requireAuth, requireSuperadmin);
 
 interface DbUserRow {
   id: string;
@@ -293,7 +298,11 @@ adminRouter.post('/users/:id/reset-password', (req: AuthenticatedRequest, res) =
   }
 
   const passwordHash = hashPassword(newPassword);
-  db.prepare(`UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`).run(
+  db.prepare(
+    `UPDATE users
+     SET password_hash = ?, updated_at = ?, failed_login_attempts = 0, locked_until = NULL
+     WHERE id = ?`
+  ).run(
     passwordHash,
     Date.now(),
     id

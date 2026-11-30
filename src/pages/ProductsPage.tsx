@@ -2,6 +2,10 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   ArrowUpDown,
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  Download,
   Edit3,
   Eye,
   Loader2,
@@ -28,13 +32,15 @@ import { apiRequest } from '../lib/api';
 
 type FilterMode = 'ALL' | ExpirationStatus | 'OUT_OF_STOCK';
 type SortKey = 'updated' | 'expiration' | 'name' | 'quantity' | 'price';
+type ProductPdfDatePreset = 'ALL' | 'WEEK' | 'MONTH' | 'CUSTOM';
+const PRODUCTS_PAGE_SIZE = 10;
 
 export function ProductsPage({
   onProductsChanged,
 }: {
   onProductsChanged?: () => void;
 }) {
-  const { subscribeSync } = useAuth();
+  const { user, subscribeSync } = useAuth();
   const { showToast } = useToast();
 
   const [products, setProducts] = useState<ProductRecord[]>([]);
@@ -44,6 +50,12 @@ export function ProductsPage({
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<FilterMode>('ALL');
   const [sortBy, setSortBy] = useState<SortKey>('updated');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pdfExportOpen, setPdfExportOpen] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [pdfDateFrom, setPdfDateFrom] = useState('');
+  const [pdfDateTo, setPdfDateTo] = useState('');
+  const [pdfDatePreset, setPdfDatePreset] = useState<ProductPdfDatePreset>('ALL');
 
   // Add / Edit modal
   const [formOpen, setFormOpen] = useState(false);
@@ -244,6 +256,84 @@ export function ProductsPage({
     return list;
   }, [products, search, statusFilter, sortBy]);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, statusFilter, sortBy]);
+
+  const pageCount = Math.max(1, Math.ceil(filteredProducts.length / PRODUCTS_PAGE_SIZE));
+  const activePage = Math.min(currentPage, pageCount);
+  const visibleProducts = filteredProducts.slice(
+    (activePage - 1) * PRODUCTS_PAGE_SIZE,
+    activePage * PRODUCTS_PAGE_SIZE
+  );
+
+  const pdfRangeInvalid = Boolean(
+    pdfDateFrom && pdfDateTo && pdfDateFrom > pdfDateTo
+  );
+  const productsForPdf = useMemo(() => {
+    if (pdfRangeInvalid) return [];
+    return filteredProducts.filter((product) => {
+      if (pdfDateFrom && product.expirationDate < pdfDateFrom) return false;
+      if (pdfDateTo && product.expirationDate > pdfDateTo) return false;
+      return true;
+    });
+  }, [filteredProducts, pdfDateFrom, pdfDateTo, pdfRangeInvalid]);
+
+  const applyPdfDatePreset = (preset: ProductPdfDatePreset) => {
+    setPdfDatePreset(preset);
+    const today = manilaToday;
+    if (preset === 'ALL') {
+      setPdfDateFrom('');
+      setPdfDateTo('');
+      return;
+    }
+    if (preset === 'WEEK' || preset === 'MONTH') {
+      const [year, month, day] = today.split('-').map(Number);
+      const endOffset = preset === 'WEEK' ? 6 : 29;
+      const endDate = new Date(Date.UTC(year, month - 1, day + endOffset));
+      setPdfDateFrom(today);
+      setPdfDateTo(endDate.toISOString().slice(0, 10));
+    }
+  };
+
+  const handleExportProductsPdf = async () => {
+    if (pdfRangeInvalid) return;
+    if (productsForPdf.length === 0) {
+      showToast('No products to export', 'info', 'There are no products in this expiration date range.');
+      return;
+    }
+
+    setExportingPdf(true);
+    try {
+      const { downloadProductsPdf } = await import('../lib/productsPdf');
+      const periodLabel =
+        pdfDateFrom || pdfDateTo
+          ? `${pdfDateFrom ? formatManilaDate(pdfDateFrom) : 'Beginning'} - ${
+              pdfDateTo ? formatManilaDate(pdfDateTo) : 'Present'
+            }`
+          : 'All product expiration dates';
+      await downloadProductsPdf({
+        rows: productsForPdf,
+        periodLabel,
+        preparedBy: user?.fullName ?? 'Store administrator',
+      });
+      setPdfExportOpen(false);
+      showToast(
+        'Product PDF downloaded',
+        'success',
+        `${productsForPdf.length} products exported.`
+      );
+    } catch (err) {
+      showToast(
+        'PDF export failed',
+        'error',
+        err instanceof Error ? err.message : 'Unable to create the product report.'
+      );
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Header Toolbar */}
@@ -254,14 +344,24 @@ export function ProductsPage({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openAddModal}
-          className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#3A1F2B] hover:bg-[#2C1720] rounded-lg transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Add Product</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => setPdfExportOpen(true)}
+            className="inline-flex items-center gap-2 rounded-lg border border-[#E8E8E8] bg-white px-4 py-2 text-sm font-medium text-[#3A1F2B] transition-colors hover:border-[#B89976] hover:bg-[#FCFAFB] whitespace-nowrap cursor-pointer"
+          >
+            <Download className="h-4 w-4" />
+            <span>Export PDF</span>
+          </button>
+          <button
+            type="button"
+            onClick={openAddModal}
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#3A1F2B] hover:bg-[#2C1720] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Add Product</span>
+          </button>
+        </div>
       </div>
 
       {/* Filter & Search Bar */}
@@ -365,7 +465,7 @@ export function ProductsPage({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E8E8E8] text-sm">
-                {filteredProducts.map((p) => {
+                {visibleProducts.map((p) => {
                   const tone =
                     p.expirationStatus === 'EXPIRED'
                       ? 'danger'
@@ -461,8 +561,183 @@ export function ProductsPage({
               </tbody>
             </table>
           </div>
+          <div className="flex flex-col gap-3 border-t border-[#EEE9EC] bg-gradient-to-r from-white to-[#FCFAFB] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+            <p className="text-xs text-[#8E8E8E]">
+              Showing{' '}
+              <span className="font-semibold tabular-nums text-[#5F4A54]">
+                {(activePage - 1) * PRODUCTS_PAGE_SIZE + 1}
+                {'–'}
+                {Math.min(activePage * PRODUCTS_PAGE_SIZE, filteredProducts.length)}
+              </span>{' '}
+              of {filteredProducts.length} {filteredProducts.length === 1 ? 'product' : 'products'}
+              <span className="mx-1.5 text-[#D2C7CC]">·</span>
+              10 per page
+            </p>
+            <nav className="flex items-center gap-2 self-end sm:self-auto" aria-label="Product table pages">
+              <button
+                type="button"
+                onClick={() => setCurrentPage((page) => Math.max(1, page - 1))}
+                disabled={activePage <= 1}
+                aria-label="Previous product page"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E8E0E4] bg-white text-[#5F4A54] shadow-sm transition hover:border-[#C9B4BF] hover:bg-[#F8F3F5] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#E8E0E4] disabled:hover:bg-white"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <span className="min-w-16 rounded-lg bg-[#F7F2F4] px-3 py-2 text-center text-xs font-semibold tabular-nums text-[#3A1F2B]">
+                {activePage} / {pageCount}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCurrentPage((page) => Math.min(pageCount, page + 1))}
+                disabled={activePage >= pageCount}
+                aria-label="Next product page"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E8E0E4] bg-white text-[#5F4A54] shadow-sm transition hover:border-[#C9B4BF] hover:bg-[#F8F3F5] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#E8E0E4] disabled:hover:bg-white"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </nav>
+          </div>
         </div>
       )}
+
+      <Modal
+        open={pdfExportOpen}
+        onClose={() => setPdfExportOpen(false)}
+        title="Export product report"
+        subtitle="Choose the expiration date range for your premium PDF."
+        maxWidthClass="max-w-2xl"
+      >
+        <section className="rounded-2xl border border-[#E9E0E4] bg-gradient-to-br from-[#FCFAFB] to-[#F7F1F4] p-4 sm:p-5">
+          <div className="flex items-start gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#3A1F2B] text-white shadow-sm">
+              <CalendarDays className="h-4 w-4" />
+            </span>
+            <div>
+              <h3 className="text-sm font-semibold text-[#321B27]">Expiration date range</h3>
+              <p className="mt-1 text-xs text-[#8E8E8E]">
+                Select which products to include by their expiration date.
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-4 flex flex-wrap gap-2">
+            {(
+              [
+                { id: 'ALL', label: 'All dates' },
+                { id: 'WEEK', label: 'Next 7 days' },
+                { id: 'MONTH', label: 'Next 30 days' },
+                { id: 'CUSTOM', label: 'Custom range' },
+              ] as const
+            ).map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => applyPdfDatePreset(preset.id)}
+                className={`rounded-full border px-3 py-1.5 text-[11px] font-medium transition-colors ${
+                  pdfDatePreset === preset.id
+                    ? 'border-[#3A1F2B] bg-[#3A1F2B] text-white shadow-sm'
+                    : 'border-[#E6DDE1] bg-white/80 text-[#6E5B64] hover:border-[#B89976] hover:text-[#3A1F2B]'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wide text-[#8E7D86]">
+                Expiration from
+              </span>
+              <input
+                type="date"
+                value={pdfDateFrom}
+                onChange={(event) => {
+                  setPdfDateFrom(event.target.value);
+                  setPdfDatePreset('CUSTOM');
+                }}
+                className="w-full rounded-lg border border-[#E8E0E4] bg-white px-3 py-2.5 text-sm text-[#321B27] shadow-sm outline-none transition focus:border-[#8D6878] focus:ring-2 focus:ring-[#3A1F2B]/10"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wide text-[#8E7D86]">
+                Expiration to
+              </span>
+              <input
+                type="date"
+                value={pdfDateTo}
+                onChange={(event) => {
+                  setPdfDateTo(event.target.value);
+                  setPdfDatePreset('CUSTOM');
+                }}
+                className="w-full rounded-lg border border-[#E8E0E4] bg-white px-3 py-2.5 text-sm text-[#321B27] shadow-sm outline-none transition focus:border-[#8D6878] focus:ring-2 focus:ring-[#3A1F2B]/10"
+              />
+            </label>
+          </div>
+
+          {pdfRangeInvalid && (
+            <p role="alert" className="mt-2 text-xs font-medium text-[#B91C1C]">
+              The start date must be before or the same as the end date.
+            </p>
+          )}
+        </section>
+
+        <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="rounded-xl border border-[#E8E0E4] bg-white p-3.5">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-[#8E7D86]">
+              Products
+            </p>
+            <p className="mt-1 text-lg font-semibold tabular-nums text-[#321B27]">
+              {productsForPdf.length}
+            </p>
+          </div>
+          <div className="rounded-xl border border-[#E8E0E4] bg-white p-3.5">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-[#8E7D86]">
+              Total units
+            </p>
+            <p className="mt-1 text-lg font-semibold tabular-nums text-[#321B27]">
+              {productsForPdf.reduce((sum, product) => sum + product.quantity, 0)}
+            </p>
+          </div>
+          <div className="rounded-xl border border-[#E8E0E4] bg-white p-3.5">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-[#8E7D86]">
+              Current retail value
+            </p>
+            <p className="mt-1 text-sm font-semibold tabular-nums text-[#321B27]">
+              {formatPHP(
+                productsForPdf.reduce(
+                  (sum, product) => sum + product.quantity * product.sellingPrice,
+                  0
+                )
+              )}
+            </p>
+          </div>
+        </div>
+
+        <p className="mt-3 text-[11px] leading-relaxed text-[#8E8E8E]">
+          The report includes active products matching the selected expiration dates and current search/status filters. It includes the Store Stock &amp; Ledger logo, product status, stock totals, and page numbers.
+        </p>
+
+        <div className="mt-5 flex items-center justify-end gap-2 border-t border-[#EEE8EB] pt-4">
+          <button
+            type="button"
+            onClick={() => setPdfExportOpen(false)}
+            disabled={exportingPdf}
+            className="rounded-lg border border-[#E8E8E8] bg-white px-4 py-2 text-sm font-medium text-[#6E5B64] hover:bg-[#F8F9FC] disabled:opacity-60"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleExportProductsPdf()}
+            disabled={exportingPdf || productsForPdf.length === 0 || pdfRangeInvalid}
+            className="inline-flex items-center gap-2 rounded-lg bg-[#3A1F2B] px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[#2C1720] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Download className="h-4 w-4" />
+            <span>{exportingPdf ? 'Preparing PDF...' : 'Download PDF'}</span>
+          </button>
+        </div>
+      </Modal>
 
       {/* Add / Edit Product Modal */}
       <Modal

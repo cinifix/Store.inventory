@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { LogStatus } from '../shared/types';
+import type { ArchiveRecordType, LogStatus } from '../shared/types';
 
 const dataDir = path.resolve(process.cwd(), 'data');
 if (!fs.existsSync(dataDir)) {
@@ -30,7 +30,9 @@ db.exec(`
     archive_reason TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
-    last_login_at INTEGER
+    last_login_at INTEGER,
+    failed_login_attempts INTEGER NOT NULL DEFAULT 0,
+    locked_until INTEGER
   );
 
   CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
@@ -176,6 +178,17 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_archives_at ON archives(archived_at DESC);
 `);
 
+// Keep existing SQLite databases compatible with the login lockout fields.
+const userColumns = new Set(
+  (db.pragma('table_info(users)') as Array<{ name: string }>).map((column) => column.name)
+);
+if (!userColumns.has('failed_login_attempts')) {
+  db.exec('ALTER TABLE users ADD COLUMN failed_login_attempts INTEGER NOT NULL DEFAULT 0');
+}
+if (!userColumns.has('locked_until')) {
+  db.exec('ALTER TABLE users ADD COLUMN locked_until INTEGER');
+}
+
 export interface ActivityLogInput {
   userId: string | null;
   usernameSnapshot: string;
@@ -186,6 +199,97 @@ export interface ActivityLogInput {
   targetRecordId?: string | null;
   ipAddress: string;
   status: LogStatus;
+}
+
+const ACTIVITY_LOG_RETENTION_MS = 15 * 24 * 60 * 60 * 1000;
+const ARCHIVE_RETENTION_MONTHS = 2;
+
+function getArchiveRetentionCutoff(now: number): number {
+  const date = new Date(now);
+  const originalDay = date.getUTCDate();
+  date.setUTCDate(1);
+  date.setUTCMonth(date.getUTCMonth() - ARCHIVE_RETENTION_MONTHS);
+  const lastDayOfTargetMonth = new Date(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)
+  ).getUTCDate();
+  date.setUTCDate(Math.min(originalDay, lastDayOfTargetMonth));
+  return date.getTime();
+}
+
+export function purgeExpiredActivityLogs(now = Date.now()): number {
+  const cutoff = now - ACTIVITY_LOG_RETENTION_MS;
+  const result = db
+    .prepare(`DELETE FROM activity_logs WHERE timestamp < ?`)
+    .run(cutoff);
+
+  if (result.changes > 0) {
+    broadcastDataUpdate(['logs']);
+  }
+  return result.changes;
+}
+
+export function purgeExpiredArchives(now = Date.now()): number {
+  const cutoff = getArchiveRetentionCutoff(now);
+  const expiredArchives = db
+    .prepare(
+      `SELECT id, record_id, record_name, record_type, original_module
+       FROM archives WHERE archived_at < ?`
+    )
+    .all(cutoff) as Array<{
+    id: string;
+    record_id: string;
+    record_name: string;
+    record_type: ArchiveRecordType;
+    original_module: string;
+  }>;
+
+  if (expiredArchives.length === 0) return 0;
+
+  const purge = db.transaction(() => {
+    for (const archive of expiredArchives) {
+      switch (archive.record_type) {
+        case 'PRODUCT':
+          db.prepare(`DELETE FROM products WHERE id = ?`).run(archive.record_id);
+          break;
+        case 'SALE':
+          db.prepare(`DELETE FROM sales WHERE id = ?`).run(archive.record_id);
+          break;
+        case 'EXPENSE':
+          db.prepare(`DELETE FROM expenses WHERE id = ?`).run(archive.record_id);
+          break;
+        case 'INVESTMENT':
+          db.prepare(`DELETE FROM investments WHERE id = ?`).run(archive.record_id);
+          break;
+        case 'USER':
+          db.prepare(`DELETE FROM users WHERE id = ? AND role != 'SUPERADMIN'`).run(
+            archive.record_id
+          );
+          break;
+      }
+      db.prepare(`DELETE FROM archives WHERE id = ?`).run(archive.id);
+    }
+  });
+
+  purge();
+
+  try {
+    recordActivityLog({
+      userId: null,
+      usernameSnapshot: 'SYSTEM',
+      roleSnapshot: 'SYSTEM',
+      action: 'ARCHIVE_RETENTION_PURGE',
+      module: 'Archive',
+      description: `Automatically permanently deleted ${expiredArchives.length} archived record(s) past the two-month retention period.`,
+      targetRecordId: null,
+      ipAddress: 'SYSTEM',
+      status: 'SUCCESS',
+    });
+  } catch (error) {
+    console.error('Could not record the automatic archive retention event:', error);
+  }
+
+  broadcastDataUpdate(['archives', 'products', 'finance', 'users', 'logs']);
+  return expiredArchives.length;
 }
 
 const insertActivityStmt = db.prepare(`

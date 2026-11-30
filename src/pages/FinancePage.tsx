@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Archive,
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Edit3,
   Loader2,
@@ -28,9 +31,23 @@ import { StatusIndicator } from '../components/ui/StatusBadge';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { apiRequest } from '../lib/api';
+import type { FinancePdfKind } from '../lib/financePdf';
 
 type TxKind = 'SALE' | 'EXPENSE' | 'INVESTMENT';
 type FilterKind = 'ALL' | TxKind;
+type PdfDatePreset = 'ALL' | 'TODAY' | 'WEEK' | 'MONTH' | 'CUSTOM';
+const FINANCE_PAGE_SIZE = 10;
+
+const PDF_EXPORT_OPTIONS: Array<{
+  kind: FinancePdfKind;
+  title: string;
+  description: string;
+}> = [
+  { kind: 'SALE', title: 'Daily sales', description: 'Sales transactions and linked products.' },
+  { kind: 'EXPENSE', title: 'Expenses', description: 'Expense records with category and notes.' },
+  { kind: 'INVESTMENT', title: 'Investments', description: 'Store capital records and their sources.' },
+  { kind: 'ALL', title: 'All entries', description: 'Sales, expenses, and investments together.' },
+];
 
 interface UnifiedTransaction {
   id: string;
@@ -63,21 +80,8 @@ interface FinanceResponse {
   investments: InvestmentRecord[];
 }
 
-function sanitizeCsvCell(value: string | number): string {
-  const str = String(value ?? '');
-  const trimmed = str.trimStart();
-  const safe =
-    trimmed.startsWith('=') ||
-    trimmed.startsWith('+') ||
-    trimmed.startsWith('-') ||
-    trimmed.startsWith('@')
-      ? `'${str}`
-      : str;
-  return `"${safe.replace(/"/g, '""')}"`;
-}
-
 export function FinancePage() {
-  const { subscribeSync } = useAuth();
+  const { user, subscribeSync } = useAuth();
   const { showToast } = useToast();
 
   const [data, setData] = useState<FinanceResponse | null>(null);
@@ -88,9 +92,15 @@ export function FinancePage() {
   const [search, setSearch] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
 
   // Modal state
   const [modalKind, setModalKind] = useState<TxKind | null>(null);
+  const [pdfExportOpen, setPdfExportOpen] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [pdfDateFrom, setPdfDateFrom] = useState('');
+  const [pdfDateTo, setPdfDateTo] = useState('');
+  const [pdfDatePreset, setPdfDatePreset] = useState<PdfDatePreset>('ALL');
   const [editingTx, setEditingTx] = useState<UnifiedTransaction | null>(null);
 
   const [txDate, setTxDate] = useState(getManilaToday());
@@ -408,45 +418,106 @@ export function FinancePage() {
     });
   }, [unifiedList, typeFilter, dateFrom, dateTo, search]);
 
-  const handleExportCsv = () => {
-    if (filteredList.length === 0) {
-      showToast('Nothing to export', 'info', 'No matching transactions found.');
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [typeFilter, dateFrom, dateTo, search]);
+
+  const pageCount = Math.max(1, Math.ceil(filteredList.length / FINANCE_PAGE_SIZE));
+  const activePage = Math.min(currentPage, pageCount);
+  const visibleRows = filteredList.slice(
+    (activePage - 1) * FINANCE_PAGE_SIZE,
+    activePage * FINANCE_PAGE_SIZE
+  );
+
+  const getPdfRows = (
+    kind: FinancePdfKind,
+    fromDate = pdfDateFrom,
+    toDate = pdfDateTo
+  ) => {
+    if (fromDate && toDate && fromDate > toDate) return [];
+    const query = search.trim().toLowerCase();
+    return unifiedList.filter((item) => {
+      if (kind !== 'ALL' && item.kind !== kind) return false;
+      if (fromDate && item.date < fromDate) return false;
+      if (toDate && item.date > toDate) return false;
+      if (query) {
+        const searchable = `${item.title} ${item.categoryOrSource} ${item.notes} ${item.createdByName}`.toLowerCase();
+        if (!searchable.includes(query)) return false;
+      }
+      return true;
+    });
+  };
+
+  const openPdfExport = () => {
+    setPdfDateFrom(dateFrom);
+    setPdfDateTo(dateTo);
+    setPdfDatePreset(dateFrom || dateTo ? 'CUSTOM' : 'ALL');
+    setPdfExportOpen(true);
+  };
+
+  const applyPdfDatePreset = (preset: PdfDatePreset) => {
+    setPdfDatePreset(preset);
+    const today = getManilaToday();
+    if (preset === 'ALL') {
+      setPdfDateFrom('');
+      setPdfDateTo('');
+      return;
+    }
+    if (preset === 'TODAY') {
+      setPdfDateFrom(today);
+      setPdfDateTo(today);
+      return;
+    }
+    if (preset === 'WEEK') {
+      const [year, month, day] = today.split('-').map(Number);
+      const start = new Date(Date.UTC(year, month - 1, day - 6));
+      setPdfDateFrom(start.toISOString().slice(0, 10));
+      setPdfDateTo(today);
+      return;
+    }
+    if (preset === 'MONTH') {
+      setPdfDateFrom(`${today.slice(0, 7)}-01`);
+      setPdfDateTo(today);
+    }
+  };
+
+  const pdfRangeInvalid = Boolean(
+    pdfDateFrom && pdfDateTo && pdfDateFrom > pdfDateTo
+  );
+
+  const handleExportPdf = async (kind: FinancePdfKind) => {
+    const rows = getPdfRows(kind);
+    if (rows.length === 0) {
+      showToast('Nothing to export', 'info', 'No matching finance records were found.');
       return;
     }
 
-    const headers = [
-      'Date',
-      'Transaction Type',
-      'Description / Source',
-      'Category / Detail',
-      'Amount (PHP)',
-      'Notes',
-      'Recorded By',
-    ];
-
-    const rows = filteredList.map((tx) =>
-      [
-        sanitizeCsvCell(tx.date),
-        sanitizeCsvCell(tx.kind),
-        sanitizeCsvCell(tx.title),
-        sanitizeCsvCell(tx.categoryOrSource),
-        sanitizeCsvCell(tx.amount.toFixed(2)),
-        sanitizeCsvCell(tx.notes),
-        sanitizeCsvCell(tx.createdByName),
-      ].join(',')
-    );
-
-    const csv = [headers.join(','), ...rows].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `atelier-financial-report-${getManilaToday()}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-    showToast('CSV exported', 'success', `${filteredList.length} records downloaded.`);
+    setExportingPdf(true);
+    try {
+      const { downloadFinancePdf } = await import('../lib/financePdf');
+      const periodLabel =
+        pdfDateFrom || pdfDateTo
+          ? `${pdfDateFrom ? formatManilaDate(pdfDateFrom) : 'Beginning'} - ${
+              pdfDateTo ? formatManilaDate(pdfDateTo) : 'Present'
+            }`
+          : 'All available dates';
+      await downloadFinancePdf({
+        kind,
+        rows,
+        periodLabel,
+        preparedBy: user?.fullName ?? 'Store administrator',
+      });
+      setPdfExportOpen(false);
+      showToast('PDF downloaded', 'success', `${rows.length} finance records exported.`);
+    } catch (err) {
+      showToast(
+        'PDF export failed',
+        'error',
+        err instanceof Error ? err.message : 'Unable to create the PDF report.'
+      );
+    } finally {
+      setExportingPdf(false);
+    }
   };
 
   if (loading || !data) {
@@ -574,11 +645,11 @@ export function FinancePage() {
 
         <button
           type="button"
-          onClick={handleExportCsv}
+          onClick={openPdfExport}
           className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#171717] bg-white border border-[#E8E8E8] hover:bg-[#F8F9FC] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
         >
           <Download className="w-3.5 h-3.5 text-[#8E8E8E]" />
-          <span>Export CSV</span>
+          <span>Export PDF</span>
         </button>
       </div>
 
@@ -688,7 +759,7 @@ export function FinancePage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E8E8E8] text-sm">
-                {filteredList.map((tx) => (
+                {visibleRows.map((tx) => (
                   <tr
                     key={`${tx.kind}-${tx.id}`}
                     className="hover:bg-[#F8F9FC]/70 transition-colors"
@@ -765,8 +836,167 @@ export function FinancePage() {
               </tbody>
             </table>
           </div>
+          <div className="flex flex-col gap-3 border-t border-[#EEE9EC] bg-gradient-to-r from-white to-[#FCFAFB] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+            <p className="text-xs text-[#8E8E8E]">
+              Showing{' '}
+              <span className="font-semibold tabular-nums text-[#5F4A54]">
+                {(activePage - 1) * FINANCE_PAGE_SIZE + 1}
+                {'–'}
+                {Math.min(activePage * FINANCE_PAGE_SIZE, filteredList.length)}
+              </span>{' '}
+              of {filteredList.length} {filteredList.length === 1 ? 'record' : 'records'}
+              <span className="mx-1.5 text-[#D2C7CC]">·</span>
+              10 per page
+            </p>
+            <nav className="flex items-center gap-2 self-end sm:self-auto" aria-label="Finance table pages">
+              <button
+                type="button"
+                onClick={() => setCurrentPage((page) => Math.max(1, page - 1))}
+                disabled={activePage <= 1}
+                aria-label="Previous finance page"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E8E0E4] bg-white text-[#5F4A54] shadow-sm transition hover:border-[#C9B4BF] hover:bg-[#F8F3F5] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#E8E0E4] disabled:hover:bg-white"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <span className="min-w-16 rounded-lg bg-[#F7F2F4] px-3 py-2 text-center text-xs font-semibold tabular-nums text-[#3A1F2B]">
+                {activePage} / {pageCount}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCurrentPage((page) => Math.min(pageCount, page + 1))}
+                disabled={activePage >= pageCount}
+                aria-label="Next finance page"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E8E0E4] bg-white text-[#5F4A54] shadow-sm transition hover:border-[#C9B4BF] hover:bg-[#F8F3F5] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#E8E0E4] disabled:hover:bg-white"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </nav>
+          </div>
         </div>
       )}
+
+      <Modal
+        open={pdfExportOpen}
+        onClose={() => setPdfExportOpen(false)}
+        title="Export finance report"
+        subtitle="Choose a premium PDF report to download."
+        maxWidthClass="max-w-2xl"
+      >
+        <section className="mb-5 rounded-2xl border border-[#E9E0E4] bg-gradient-to-br from-[#FCFAFB] to-[#F7F1F4] p-4 sm:p-5">
+          <div className="flex items-start gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#3A1F2B] text-white shadow-sm">
+              <CalendarDays className="h-4 w-4" />
+            </span>
+            <div>
+              <h3 className="text-sm font-semibold text-[#321B27]">Choose a date range</h3>
+              <p className="mt-1 text-xs text-[#8E8E8E]">
+                Set the reporting period for the PDF download.
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-4 flex flex-wrap gap-2">
+            {(
+              [
+                { id: 'ALL', label: 'All time' },
+                { id: 'TODAY', label: 'Today' },
+                { id: 'WEEK', label: 'Last 7 days' },
+                { id: 'MONTH', label: 'This month' },
+                { id: 'CUSTOM', label: 'Custom range' },
+              ] as const
+            ).map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => applyPdfDatePreset(preset.id)}
+                className={`rounded-full border px-3 py-1.5 text-[11px] font-medium transition-colors ${
+                  pdfDatePreset === preset.id
+                    ? 'border-[#3A1F2B] bg-[#3A1F2B] text-white shadow-sm'
+                    : 'border-[#E6DDE1] bg-white/80 text-[#6E5B64] hover:border-[#B89976] hover:text-[#3A1F2B]'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wide text-[#8E7D86]">
+                From
+              </span>
+              <input
+                type="date"
+                value={pdfDateFrom}
+                onChange={(event) => {
+                  setPdfDateFrom(event.target.value);
+                  setPdfDatePreset('CUSTOM');
+                }}
+                className="w-full rounded-lg border border-[#E8E0E4] bg-white px-3 py-2.5 text-sm text-[#321B27] shadow-sm outline-none transition focus:border-[#8D6878] focus:ring-2 focus:ring-[#3A1F2B]/10"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wide text-[#8E7D86]">
+                To
+              </span>
+              <input
+                type="date"
+                value={pdfDateTo}
+                onChange={(event) => {
+                  setPdfDateTo(event.target.value);
+                  setPdfDatePreset('CUSTOM');
+                }}
+                className="w-full rounded-lg border border-[#E8E0E4] bg-white px-3 py-2.5 text-sm text-[#321B27] shadow-sm outline-none transition focus:border-[#8D6878] focus:ring-2 focus:ring-[#3A1F2B]/10"
+              />
+            </label>
+          </div>
+          {pdfRangeInvalid && (
+            <p role="alert" className="mt-2 text-xs font-medium text-[#B91C1C]">
+              The start date must be before or the same as the end date.
+            </p>
+          )}
+        </section>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {PDF_EXPORT_OPTIONS.map((option) => {
+            const recordCount = getPdfRows(option.kind).length;
+            return (
+              <button
+                key={option.kind}
+                type="button"
+                disabled={exportingPdf || recordCount === 0 || pdfRangeInvalid}
+                onClick={() => void handleExportPdf(option.kind)}
+                className="group rounded-xl border border-[#E8E8E8] bg-white p-4 text-left transition-all hover:border-[#B89976] hover:bg-[#FCFAFB] hover:shadow-[0_8px_24px_rgba(58,31,43,0.08)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <div className="flex items-start gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#F4EEF1] text-[#3A1F2B] transition-colors group-hover:bg-[#3A1F2B] group-hover:text-white">
+                    <Download className="h-4 w-4" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-semibold text-[#171717]">
+                      {option.title}
+                    </span>
+                    <span className="mt-1 block text-xs leading-relaxed text-[#8E8E8E]">
+                      {option.description}
+                    </span>
+                  </span>
+                </div>
+                <span className="mt-4 flex items-center justify-between border-t border-[#F0EBEE] pt-3 text-[11px] font-medium text-[#8E8E8E]">
+                  <span>
+                    {recordCount} {recordCount === 1 ? 'record' : 'records'}
+                  </span>
+                  <span className="text-[#3A1F2B]">
+                    {exportingPdf ? 'Preparing...' : 'Download PDF'}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <p className="mt-4 text-[11px] leading-relaxed text-[#8E8E8E]">
+          The report includes active entries matching the selected date range and current search, with the Store Stock &amp; Ledger logo, report totals, and page numbers.
+        </p>
+      </Modal>
 
       {/* Create / Edit Financial Entry Modal */}
       <Modal

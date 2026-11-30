@@ -15,6 +15,9 @@ import type { AuthUser, UserRole } from '../../shared/types';
 
 export const authRouter = Router();
 
+const MAX_FAILED_LOGIN_ATTEMPTS = 3;
+const LOGIN_LOCKOUT_MS = 60 * 60 * 1000;
+
 interface DbUserRow {
   id: string;
   username: string;
@@ -26,6 +29,8 @@ interface DbUserRow {
   is_archived: number;
   created_at: number;
   last_login_at: number | null;
+  failed_login_attempts: number;
+  locked_until: number | null;
 }
 
 function toAuthUser(row: DbUserRow): AuthUser {
@@ -167,19 +172,75 @@ authRouter.post('/login', (req, res) => {
     )
     .get(cleanIdentifier, cleanIdentifier) as DbUserRow | undefined;
 
+  const now = Date.now();
+  if (userRow?.locked_until && userRow.locked_until > now) {
+    const retryAfterSeconds = Math.ceil((userRow.locked_until - now) / 1000);
+    res.setHeader('Retry-After', String(retryAfterSeconds));
+    res.status(429).json({
+      error: 'Too many failed attempts. This account is temporarily locked.',
+      lockedUntil: userRow.locked_until,
+    });
+    return;
+  }
+
   if (!userRow || !verifyPassword(password, userRow.password_hash)) {
+    const lockUntil = userRow
+      ? db.transaction(() => {
+          const current = db
+            .prepare(
+              `SELECT failed_login_attempts, locked_until FROM users WHERE id = ?`
+            )
+            .get(userRow.id) as
+            | { failed_login_attempts: number; locked_until: number | null }
+            | undefined;
+
+          if (!current) return null;
+          if (current.locked_until && current.locked_until > Date.now()) {
+            return current.locked_until;
+          }
+
+          const previousAttempts =
+            current.locked_until && current.locked_until <= Date.now()
+              ? 0
+              : current.failed_login_attempts;
+          const failedAttempts = previousAttempts + 1;
+          const newLockedUntil =
+            failedAttempts >= MAX_FAILED_LOGIN_ATTEMPTS
+              ? Date.now() + LOGIN_LOCKOUT_MS
+              : null;
+
+          db.prepare(
+            `UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE id = ?`
+          ).run(failedAttempts, newLockedUntil, userRow.id);
+
+          return newLockedUntil;
+        })()
+      : null;
+
     recordActivityLog({
       userId: userRow?.id ?? null,
       usernameSnapshot: userRow?.username ?? cleanIdentifier.slice(0, 64),
       roleSnapshot: userRow?.role ?? 'UNKNOWN',
-      action: 'LOGIN_FAILED',
+      action: lockUntil ? 'LOGIN_LOCKED' : 'LOGIN_FAILED',
       module: 'Authentication',
-      description: `Failed login attempt for "${cleanIdentifier.slice(0, 64)}".`,
+      description: lockUntil
+        ? `Account "${userRow?.username ?? cleanIdentifier.slice(0, 64)}" locked for one hour after repeated failed login attempts.`
+        : `Failed login attempt for "${cleanIdentifier.slice(0, 64)}".`,
       targetRecordId: userRow?.id ?? null,
       ipAddress: ip,
       status: 'FAILURE',
     });
     broadcastDataUpdate(['logs']);
+
+    if (lockUntil) {
+      res.setHeader('Retry-After', String(Math.ceil((lockUntil - Date.now()) / 1000)));
+      res.status(429).json({
+        error: 'Too many failed attempts. This account is temporarily locked.',
+        lockedUntil: lockUntil,
+      });
+      return;
+    }
+
     res.status(401).json({ error: 'Invalid credentials. Please verify and try again.' });
     return;
   }
@@ -203,12 +264,9 @@ authRouter.post('/login', (req, res) => {
     return;
   }
 
-  const now = Date.now();
-  db.prepare(`UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?`).run(
-    now,
-    now,
-    userRow.id
-  );
+  db.prepare(
+    `UPDATE users SET last_login_at = ?, updated_at = ?, failed_login_attempts = 0, locked_until = NULL WHERE id = ?`
+  ).run(now, now, userRow.id);
 
   const { rawToken } = createUserSession(userRow.id, Boolean(rememberMe), ip);
   setSessionCookie(req, res, rawToken, Boolean(rememberMe));

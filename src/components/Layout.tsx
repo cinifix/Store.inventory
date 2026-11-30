@@ -10,6 +10,7 @@ import {
   LogOut,
   Menu,
   Package,
+  ShoppingCart,
   Users,
   Wallet,
   X,
@@ -22,6 +23,7 @@ import { useToast } from '../context/ToastContext';
 export type NavRoute =
   | 'dashboard'
   | 'finance'
+  | 'pos'
   | 'products'
   | 'users'
   | 'activity-logs'
@@ -36,6 +38,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { id: 'pos', label: 'Point of Sale', icon: ShoppingCart },
   { id: 'finance', label: 'Investment & Finance', icon: Wallet },
   { id: 'products', label: 'Products', icon: Package },
   { id: 'users', label: 'User Management', icon: Users, superadminOnly: true },
@@ -113,7 +116,7 @@ export function Layout({
           </div>
           {(!collapsed || isMobile) && (
             <span className="text-sm font-semibold tracking-tight text-white truncate">
-              Atelier Ledger
+              Store Ledger
             </span>
           )}
         </div>

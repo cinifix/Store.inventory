@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   Boxes,
@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { ApiError } from '../lib/api';
 
 const SHOWCASE_IMAGE = '/src/assets/images/login_store_showcase_1795869947723.jpg';
 
@@ -36,10 +37,39 @@ export function LoginPage() {
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [lockedUntil, setLockedUntil] = useState<number | null>(null);
+  const [lockRemainingMs, setLockRemainingMs] = useState(0);
+
+  useEffect(() => {
+    if (lockedUntil === null) {
+      setLockRemainingMs(0);
+      return;
+    }
+
+    const updateRemaining = () => {
+      const remaining = Math.max(0, lockedUntil - Date.now());
+      setLockRemainingMs(remaining);
+      if (remaining === 0) {
+        setLockedUntil(null);
+        setError(null);
+      }
+    };
+
+    updateRemaining();
+    const intervalId = window.setInterval(updateRemaining, 1000);
+    return () => window.clearInterval(intervalId);
+  }, [lockedUntil]);
+
+  const lockHours = Math.floor(lockRemainingMs / 3600000);
+  const lockMinutes = Math.floor((lockRemainingMs % 3600000) / 60000);
+  const lockSeconds = Math.floor((lockRemainingMs % 60000) / 1000);
+  const lockCountdown = `${String(lockHours).padStart(2, '0')}:${String(lockMinutes).padStart(2, '0')}:${String(lockSeconds).padStart(2, '0')}`;
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    if (lockedUntil !== null && lockedUntil > Date.now()) return;
 
     if (!identifier.trim() || !password) {
       setError('Please enter both your username or email and your password.');
@@ -49,8 +79,11 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       await login(identifier.trim(), password, rememberMe);
-      showToast('Signed in', 'success', 'Welcome back to Atelier Stock & Ledger.');
+      showToast('Signed in', 'success', 'Welcome back to Store Stock & Ledger.');
     } catch (err) {
+      if (err instanceof ApiError && err.lockedUntil) {
+        setLockedUntil(err.lockedUntil);
+      }
       setError(
         err instanceof Error ? err.message : 'Unable to sign in. Please try again.'
       );
@@ -118,7 +151,7 @@ export function LoginPage() {
             <Boxes className="w-5 h-5" />
           </div>
           <span className="text-lg font-semibold tracking-tight whitespace-nowrap">
-            Atelier Stock &amp; Ledger
+            Store Stock &amp; Ledger
           </span>
         </div>
 
@@ -151,7 +184,7 @@ export function LoginPage() {
               <div className="w-full h-52 sm:h-60 bg-gradient-to-br from-[#3A1F2B] via-[#4D2A3A] to-[#2B1620] flex flex-col items-center justify-center gap-2 p-6 text-center">
                 <Boxes className="w-10 h-10 text-[#DFEDFF]" />
                 <span className="text-sm font-medium text-[#DFEDFF]">
-                  Atelier Stock &amp; Ledger Operations
+                  Store Stock &amp; Ledger Operations
                 </span>
               </div>
             )}
@@ -190,7 +223,7 @@ export function LoginPage() {
             <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-[#593345] to-[#321B27] text-white shadow-lg shadow-[#3A1F2B]/20 ring-4 ring-[#3A1F2B]/5">
               <Boxes className="h-6 w-6" />
             </div>
-            <p className="text-sm font-semibold tracking-tight text-[#321B27]">Atelier Stock &amp; Ledger</p>
+            <p className="text-sm font-semibold tracking-tight text-[#321B27]">Store Stock &amp; Ledger</p>
             <p className="mt-1 text-[10px] font-semibold uppercase tracking-[0.22em] text-[#A18B95]">Private workspace access</p>
           </div>
           {setupRequired ? (
@@ -359,25 +392,21 @@ export function LoginPage() {
             </>
           ) : (
             <>
-              <div className="mb-7">
-                <p className="text-xs font-medium text-[#8E8E8E] mb-1">
-                  Authorized Store Access
-                </p>
-                <h2 className="text-2xl font-semibold text-[#171717] tracking-tight">
-                  Sign in to your account
-                </h2>
-                <p className="text-sm text-[#8E8E8E] mt-1">
-                  Enter your credentials to access inventory and financial operations.
-                </p>
-              </div>
-
+              
               {error && (
                 <div
                   role="alert"
                   className="mb-5 flex items-start gap-2.5 p-3.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#B91C1C]"
                 >
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{error}</span>
+                  <div>
+                    <span>{error}</span>
+                    {lockedUntil !== null && lockRemainingMs > 0 && (
+                      <p className="mt-1 font-semibold" aria-live="polite">
+                        Time remaining: {lockCountdown}
+                      </p>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -448,7 +477,7 @@ export function LoginPage() {
 
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || lockedUntil !== null}
                   className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-[#3A1F2B] hover:bg-[#2C1720] rounded-lg transition-colors disabled:opacity-60 cursor-pointer"
                 >
                   {submitting ? (
@@ -457,13 +486,13 @@ export function LoginPage() {
                       <span>Signing in...</span>
                     </>
                   ) : (
-                    <span>Sign In</span>
+                    <span>{lockedUntil !== null ? `Try again in ${lockCountdown}` : 'Sign In'}</span>
                   )}
                 </button>
               </form>
 
               <p className="mt-6 pt-5 border-t border-[#E8E8E8] text-xs text-[#8E8E8E] leading-relaxed">
-                Admin accounts are provisioned exclusively by the store Superadmin. All login attempts are recorded in the system audit trail.
+                Need help? Contact your store administrator for account access. 
               </p>
             </>
           )}
